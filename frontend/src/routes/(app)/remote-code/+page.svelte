@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
+	import * as NativeSelect from '#lib/components/ui/native-select/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
 
 	type Entry = {
@@ -15,17 +15,48 @@
 		output?: string;
 	};
 	type Approval = { id: string; title: string; kind: string; detail: string };
-	type Remote = { version: number; running: boolean; entries: Entry[]; approvals: Approval[] };
+	type Chat = {
+		id: string;
+		version: number;
+		running: boolean;
+		models: { id: string; name: string; description?: string }[];
+		model: string | null;
+		entries: Entry[];
+		approvals: Approval[];
+	};
+	type Tab = {
+		id: string;
+		title: string;
+		running: boolean;
+		waiting: boolean;
+		autoUntil: number | null;
+	};
+
+	const MAX_CHATS = 4;
+	const NO_CHAT: Chat = {
+		id: '',
+		version: 0,
+		running: false,
+		models: [],
+		model: null,
+		entries: [],
+		approvals: []
+	};
 
 	let view = $state<'loading' | 'unavailable' | 'locked' | 'open'>('loading');
-	let remote = $state<Remote>({ version: 0, running: false, entries: [], approvals: [] });
+	let tabs = $state<Tab[]>([]);
+	let chat = $state<Chat>(NO_CHAT);
+	// The chat being viewed, which `chat` catches up to on the next refresh.
+	let selected = $state('');
 	let error = $state('');
 	let code = $state('');
-	let prompt = $state('');
+	let drafts = $state<Record<string, string>>({});
 	let busy = $state(false);
-	let autoUntil = $state<number | null>(null);
 	let askingAuto = $state(false);
 	let autoCode = $state('');
+
+	const autoUntil = $derived(tabs.find((tab) => tab.id === chat.id)?.autoUntil ?? null);
+	const model = $derived(chat.models.find((m) => m.id === chat.model));
 
 	/** Returns the reply, or null after updating the page to explain the failure. */
 	async function request(method: string, path: string, body?: unknown) {
@@ -48,11 +79,16 @@
 	}
 
 	async function refresh() {
-		const res = await request('GET', `/state?version=${remote.version}`);
+		const wanted = selected;
+		const version = chat.id === wanted ? chat.version : 0;
+		const res = await request('GET', `/state?chat=${wanted}&version=${version}`);
 		if (!res) return;
 		const next = await res.json();
-		if (next.entries) remote = next;
-		autoUntil = next.autoUntil;
+		// Another chat was picked while this was loading.
+		if (selected !== wanted) return;
+		tabs = next.chats;
+		selected = next.chat.id;
+		if (next.chat.entries) chat = next.chat;
 		if (view !== 'open') error = '';
 		view = 'open';
 	}
@@ -78,29 +114,51 @@
 
 	async function unlock(event: SubmitEvent) {
 		event.preventDefault();
-		remote.version = 0;
 		await act('/unlock', { code: code.replace(/\s/g, '') });
 		code = '';
 	}
 
 	async function send(event: SubmitEvent) {
 		event.preventDefault();
-		if (await act('/prompt', { text: prompt })) prompt = '';
+		const id = chat.id;
+		if (await act('/prompt', { chat: id, text: drafts[id] })) drafts[id] = '';
 	}
 
 	async function startAuto(event: SubmitEvent) {
 		event.preventDefault();
-		if (await act('/auto', { on: true, code: autoCode.replace(/\s/g, '') })) askingAuto = false;
+		if (await act('/auto', { chat: chat.id, on: true, code: autoCode.replace(/\s/g, '') })) askingAuto = false;
 		autoCode = '';
 	}
 
-	function reset() {
-		if (confirm('Start a new conversation? Copilot will forget this one.')) act('/reset');
+	async function select(id: string) {
+		selected = id;
+		askingAuto = false;
+		error = '';
+		await refresh();
+	}
+
+	async function openChat() {
+		error = '';
+		busy = true;
+		const res = await request('POST', '/open', {});
+		if (res) await select((await res.json()).chat);
+		busy = false;
+	}
+
+	async function closeChat() {
+		if (chat.entries.length && !confirm('Close this chat? Copilot will forget it.')) return;
+		if (await act('/close', { chat: chat.id })) askingAuto = false;
+	}
+
+	function tabStatus(tab: Tab) {
+		return tab.waiting ? 'Needs approval' : tab.running ? 'Working' : 'Ready';
 	}
 
 	async function lock() {
 		await act('/lock');
-		remote = { version: 0, running: false, entries: [], approvals: [] };
+		tabs = [];
+		chat = NO_CHAT;
+		selected = '';
 		askingAuto = false;
 		error = '';
 	}
@@ -110,27 +168,114 @@
 	<title>Remote Code | Mono Trader</title>
 </svelte:head>
 
-<div class="grid max-w-3xl min-w-0 gap-6">
-	<div class="flex flex-wrap items-center gap-3">
-		<h1 class="text-lg font-medium">Remote Code</h1>
-		{#if view === 'open'}
-			<span role="status">
-				<Badge variant="secondary">
-					{remote.approvals.length ? 'Needs approval' : remote.running ? 'Working' : 'Ready'}
-				</Badge>
-			</span>
-			<div class="ml-auto flex gap-2">
-				<Button variant="outline" size="sm" disabled={busy || remote.running} onclick={reset}>
-					New conversation
-				</Button>
+<div class="flex max-w-3xl min-w-0 flex-col gap-6">
+	<div class="sticky top-0 z-10 -mx-4 grid min-w-0 gap-3 border-b bg-background px-4 pb-3">
+		<div class="flex items-center gap-2">
+			<h1 class="mr-auto text-lg font-medium">Remote Code</h1>
+			{#if view === 'open'}
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={busy || tabs.length >= MAX_CHATS}
+					onclick={openChat}>New chat</Button
+				>
 				<Button variant="outline" size="sm" disabled={busy} onclick={lock}>Lock</Button>
+			{/if}
+		</div>
+		{#if view === 'open'}
+			<div class="flex gap-2 overflow-x-auto" role="group" aria-label="Chats">
+				{#each tabs as tab (tab.id)}
+					<button
+						type="button"
+						class={[
+							'grid w-36 shrink-0 rounded-lg border px-3 py-1.5 text-left text-sm',
+							tab.id === selected && 'border-primary bg-muted'
+						]}
+						aria-pressed={tab.id === selected}
+						onclick={() => select(tab.id)}
+					>
+						<span class="truncate">{tab.title}</span>
+						<span class={['text-xs', tab.waiting ? 'font-medium' : 'text-muted-foreground']}>
+							{tabStatus(tab)}{tab.autoUntil ? ', auto' : ''}
+						</span>
+					</button>
+				{/each}
 			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<NativeSelect.Root
+					size="sm"
+					aria-label="Model"
+					title={model?.description}
+					disabled={busy || chat.running || !chat.models.length}
+					bind:value={() => chat.model ?? '', (id) => act('/model', { chat: chat.id, model: id })}
+				>
+					{#each chat.models as option (option.id)}
+						<NativeSelect.Option value={option.id}>
+							{option.name}{option.description ? ` (${option.description})` : ''}
+						</NativeSelect.Option>
+					{:else}
+						<NativeSelect.Option value="">Loading models</NativeSelect.Option>
+					{/each}
+				</NativeSelect.Root>
+				{#if !autoUntil}
+					<Button
+						variant="outline"
+						size="sm"
+						aria-expanded={askingAuto}
+						onclick={() => (askingAuto = !askingAuto)}>Auto-approve</Button
+					>
+				{/if}
+				<Button variant="outline" size="sm" disabled={busy || chat.running} onclick={closeChat}>
+					Close chat
+				</Button>
+			</div>
+			{#if autoUntil}
+				<div
+					class="flex items-center gap-3 rounded-lg border-2 border-destructive px-3 py-2 text-sm"
+				>
+					<p class="mr-auto">
+						<strong>Auto-approve is on</strong> in this chat until {new Date(
+							autoUntil
+						).toLocaleTimeString([], { timeStyle: 'short' })}.
+					</p>
+					<Button
+						size="sm"
+						disabled={busy}
+						onclick={() => act('/auto', { chat: chat.id, on: false })}>Turn off</Button
+					>
+				</div>
+			{:else if askingAuto}
+				<form class="grid gap-3 rounded-lg border p-3 text-sm" onsubmit={startAuto}>
+					<p>
+						For 30 minutes, this chat will run any command and change any file on the VM without
+						asking.
+					</p>
+					<div class="grid max-w-xs gap-2">
+						<Label for="auto-code">New authenticator code</Label>
+						<Input
+							id="auto-code"
+							inputmode="numeric"
+							autocomplete="one-time-code"
+							required
+							maxlength={7}
+							aria-describedby="auto-hint"
+							bind:value={autoCode}
+						/>
+						<p id="auto-hint" class="text-xs text-muted-foreground">
+							Each code works once, so wait for the next one if you just used it.
+						</p>
+					</div>
+					<div class="flex gap-2">
+						<Button type="submit" variant="destructive" disabled={busy}>Turn on</Button>
+						<Button variant="outline" onclick={() => (askingAuto = false)}>Cancel</Button>
+					</div>
+				</form>
+			{/if}
+		{/if}
+		{#if error}
+			<p role="alert" class="text-sm text-destructive">{error}</p>
 		{/if}
 	</div>
-
-	{#if error}
-		<p role="alert" class="text-sm text-destructive">{error}</p>
-	{/if}
 
 	{#if view === 'locked'}
 		<form class="grid max-w-xs gap-4" onsubmit={unlock}>
@@ -148,55 +293,9 @@
 			<Button type="submit" disabled={busy}>Unlock</Button>
 		</form>
 	{:else if view === 'open'}
-		{#if autoUntil}
-			<div
-				class="flex flex-wrap items-center gap-3 rounded-lg border-2 border-destructive p-3 text-sm"
-			>
-				<p class="mr-auto">
-					<strong>Auto-approve is on</strong> until {new Date(autoUntil).toLocaleTimeString([], {
-						timeStyle: 'short'
-					})}. Everything runs without asking.
-				</p>
-				<Button size="sm" disabled={busy} onclick={() => act('/auto', { on: false })}>
-					Turn off
-				</Button>
-			</div>
-		{:else if askingAuto}
-			<form class="grid gap-3 rounded-lg border p-4 text-sm" onsubmit={startAuto}>
-				<p>
-					For 30 minutes, Copilot will run any command and change any file on the VM without asking.
-				</p>
-				<div class="grid max-w-xs gap-2">
-					<Label for="auto-code">New authenticator code</Label>
-					<Input
-						id="auto-code"
-						inputmode="numeric"
-						autocomplete="one-time-code"
-						required
-						maxlength={7}
-						aria-describedby="auto-hint"
-						bind:value={autoCode}
-					/>
-					<p id="auto-hint" class="text-xs text-muted-foreground">
-						Each code works once, so wait for the next one if you just unlocked.
-					</p>
-				</div>
-				<div class="flex gap-2">
-					<Button type="submit" variant="destructive" disabled={busy}>Turn on</Button>
-					<Button variant="outline" onclick={() => (askingAuto = false)}>Cancel</Button>
-				</div>
-			</form>
-		{:else}
-			<Button
-				variant="outline"
-				size="sm"
-				class="justify-self-start"
-				onclick={() => (askingAuto = true)}>Auto-approve everything</Button
-			>
-		{/if}
-		{#if remote.entries.length}
+		{#if chat.entries.length}
 			<ol class="grid min-w-0 gap-4 text-sm" aria-label="Conversation">
-				{#each remote.entries as entry (entry.id)}
+				{#each chat.entries as entry (entry.id)}
 					<li class="min-w-0">
 						{#if entry.kind === 'tool'}
 							<details class="rounded-lg border px-3 py-2">
@@ -227,7 +326,7 @@
 			</p>
 		{/if}
 
-		{#each remote.approvals as approval (approval.id)}
+		{#each chat.approvals as approval (approval.id)}
 			<section class="grid min-w-0 gap-3 rounded-lg border-2 border-primary p-4 text-sm">
 				<h2 class="font-medium">
 					{approval.kind === 'execute' ? 'Run this command?' : `Allow this? ${approval.title}`}
@@ -236,12 +335,12 @@
 				<div class="flex gap-2">
 					<Button
 						disabled={busy}
-						onclick={() => act('/decide', { id: approval.id, allow: true })}>Allow once</Button
+						onclick={() => act('/decide', { chat: chat.id, id: approval.id, allow: true })}>Allow once</Button
 					>
 					<Button
 						variant="outline"
 						disabled={busy}
-						onclick={() => act('/decide', { id: approval.id, allow: false })}>Deny</Button
+						onclick={() => act('/decide', { chat: chat.id, id: approval.id, allow: false })}>Deny</Button
 					>
 				</div>
 			</section>
@@ -249,11 +348,11 @@
 
 		<form class="grid gap-3" onsubmit={send}>
 			<Label for="prompt">Prompt</Label>
-			<Textarea id="prompt" required maxlength={20000} bind:value={prompt} />
+			<Textarea id="prompt" required maxlength={20000} bind:value={drafts[chat.id]} />
 			<div class="flex gap-2">
-				<Button type="submit" disabled={busy || remote.running}>Send</Button>
-				{#if remote.running}
-					<Button variant="destructive" disabled={busy} onclick={() => act('/stop')}>Stop</Button>
+				<Button type="submit" disabled={busy || chat.running}>Send</Button>
+				{#if chat.running}
+					<Button variant="destructive" disabled={busy} onclick={() => act('/stop', { chat: chat.id })}>Stop</Button>
 				{/if}
 			</div>
 		</form>

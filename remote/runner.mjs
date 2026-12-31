@@ -17,6 +17,8 @@ const FAILURE_WINDOW_MS = 15 * 60_000;
 const MAX_FAILURES = 5;
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_BODY_BYTES = 128 * 1024;
+// Each chat is a separate Copilot process using several hundred MB.
+const MAX_CHATS = 4;
 const MAX_ENTRIES = 300;
 const MAX_OUTPUT_CHARS = 8_000;
 
@@ -76,7 +78,7 @@ class Gate {
 		this.#verify(code, 'unlock_failed');
 		const now = Date.now();
 		const token = randomBytes(32).toString('hex');
-		this.#unlock = { token, idleAt: now + IDLE_MS, endsAt: now + MAX_UNLOCK_MS, autoUntil: 0 };
+		this.#unlock = { token, idleAt: now + IDLE_MS, endsAt: now + MAX_UNLOCK_MS, auto: new Map() };
 		this.#audit('unlocked');
 		return token;
 	}
@@ -91,24 +93,24 @@ class Gate {
 		if (isAction) this.#unlock.idleAt = now + IDLE_MS;
 	}
 
-	/** Approves everything for a while. Needs its own code, not just an unlock. */
-	startAuto(code) {
+	/** Approves everything in one chat for a while. Needs its own code, not just an unlock. */
+	startAuto(chat, code) {
 		this.#verify(code, 'auto_failed');
-		this.#unlock.autoUntil = Date.now() + AUTO_MS;
-		this.#audit('auto_on');
+		this.#unlock.auto.set(chat, Date.now() + AUTO_MS);
+		this.#audit('auto_on', { chat });
 	}
 
-	stopAuto() {
-		if (!this.autoUntil()) return;
-		this.#unlock.autoUntil = 0;
-		this.#audit('auto_off');
+	stopAuto(chat) {
+		if (!this.autoUntil(chat)) return;
+		this.#unlock.auto.delete(chat);
+		this.#audit('auto_off', { chat });
 	}
 
-	/** When auto-approve ends, or null if it is off. It never outlives the unlock. */
-	autoUntil() {
+	/** When auto-approve ends for a chat, or null if it is off. It never outlives the unlock. */
+	autoUntil(chat) {
 		if (!this.#unlock) return null;
-		const { idleAt, endsAt, autoUntil } = this.#unlock;
-		const until = Math.min(idleAt, endsAt, autoUntil);
+		const { idleAt, endsAt, auto } = this.#unlock;
+		const until = Math.min(idleAt, endsAt, auto.get(chat) ?? 0);
 		return Date.now() < until ? until : null;
 	}
 
@@ -118,18 +120,23 @@ class Gate {
 	}
 }
 
-/** One Copilot conversation, over the Agent Client Protocol. */
+/** One chat with its own Copilot process, over the Agent Client Protocol. */
 class Agent {
 	#options;
 	#audit;
 	#isAuto;
 	#child = null;
 	#session = null;
+	#starting = null;
+	#wantedModel = null;
 	#calls = new Map();
 	#nextId = 0;
 	#entryId = 0;
 	#approvals = new Map();
 	entries = [];
+	title = 'New chat';
+	models = [];
+	model = null;
 	running = false;
 	version = 1;
 
@@ -137,12 +144,20 @@ class Agent {
 		this.#options = options;
 		this.#isAuto = isAuto;
 		this.#audit = audit;
+		// Started early so the models can be offered before the first prompt.
+		this.#ready().catch(() => {});
+	}
+
+	get waiting() {
+		return this.#approvals.size > 0;
 	}
 
 	state() {
 		return {
 			version: this.version,
 			running: this.running,
+			models: this.models,
+			model: this.model,
 			entries: this.entries,
 			approvals: [...this.#approvals.values()].map(({ view }) => view)
 		};
@@ -164,6 +179,17 @@ class Agent {
 			this.#calls.set(id, { resolve, reject });
 			this.#write({ id, method, params });
 		});
+	}
+
+	async #ready() {
+		if (this.#session) return;
+		this.#starting ??= this.#start().finally(() => (this.#starting = null));
+		try {
+			await this.#starting;
+		} catch (error) {
+			this.#kill();
+			throw error;
+		}
 	}
 
 	async #start() {
@@ -203,7 +229,41 @@ class Agent {
 				_meta: { 'github.com/copilot': { interactive: true } }
 			}
 		});
-		this.#session = (await this.#call('session/new', { cwd, mcpServers: [] })).sessionId;
+		const session = await this.#call('session/new', { cwd, mcpServers: [] });
+		this.#readModels(session.configOptions);
+		if (this.#wantedModel) await this.#applyModel(session.sessionId, this.#wantedModel);
+		this.#session = session.sessionId;
+	}
+
+	#readModels(options) {
+		const option = options?.find((o) => o.id === 'model');
+		if (!option) return;
+		const seen = new Set();
+		this.models = option.options
+			.filter(({ value }) => !seen.has(value) && seen.add(value))
+			.map(({ value, name, description }) => ({ id: value, name, description }));
+		this.model = option.currentValue;
+		this.version++;
+	}
+
+	async #applyModel(sessionId, value) {
+		const params = { sessionId, configId: 'model', value };
+		this.#readModels((await this.#call('session/set_config_option', params)).configOptions);
+	}
+
+	async setModel(value) {
+		if (this.running) throw new Refusal(409, 'Copilot is still working. Stop it first.');
+		if (!this.models.some((m) => m.id === value)) {
+			throw new Refusal(400, 'That model is not available.');
+		}
+		try {
+			await this.#ready();
+			await this.#applyModel(this.#session, value);
+		} catch {
+			throw new Refusal(502, 'Copilot could not switch to that model.');
+		}
+		this.#wantedModel = value;
+		this.#audit('model', { model: value });
 	}
 
 	#receive(message) {
@@ -222,7 +282,9 @@ class Agent {
 	}
 
 	#update(update) {
-		if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+		if (update.sessionUpdate === 'config_option_update') {
+			this.#readModels(update.configOptions);
+		} else if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
 			const last = this.entries.at(-1);
 			if (last?.kind === 'agent') {
 				last.text += update.content.text;
@@ -290,13 +352,14 @@ class Agent {
 		if (this.running) throw new Refusal(409, 'Copilot is still working. Stop it first.');
 		this.running = true;
 		this.#audit('prompt', { text });
+		if (!this.entries.some((e) => e.kind === 'user')) this.title = text.trim().slice(0, 60);
 		this.#add('user', text);
 		this.#run(text);
 	}
 
 	async #run(text) {
 		try {
-			if (!this.#session) await this.#start();
+			await this.#ready();
 			const { stopReason } = await this.#call('session/prompt', {
 				sessionId: this.#session,
 				prompt: [{ type: 'text', text }]
@@ -304,7 +367,6 @@ class Agent {
 			if (stopReason !== 'end_turn') this.#add('notice', `Stopped: ${stopReason}.`);
 		} catch (error) {
 			this.#add('notice', `Copilot could not finish: ${error.message}`);
-			if (!this.#session) this.#kill();
 		}
 		this.running = false;
 		this.version++;
@@ -315,14 +377,6 @@ class Agent {
 		if (this.#session) this.#write({ method: 'session/cancel', params: { sessionId: this.#session } });
 		for (const approval of this.#approvals.values()) this.#answer(approval, null);
 		this.#approvals.clear();
-		this.version++;
-	}
-
-	reset() {
-		if (this.running) throw new Refusal(409, 'Copilot is still working. Stop it first.');
-		this.#audit('new_conversation');
-		this.#kill();
-		this.entries = [];
 		this.version++;
 	}
 
@@ -356,35 +410,84 @@ async function readJson(req) {
 
 export function createRunner({ secret, key, audit, agent: agentOptions }) {
 	const gate = new Gate(secret, audit);
-	const agent = new Agent(agentOptions, audit, () => gate.autoUntil() !== null);
+	const chats = new Map();
+	let lastChat = 0;
+
+	function open() {
+		if (chats.size >= MAX_CHATS) {
+			throw new Refusal(409, `You can have ${MAX_CHATS} chats at once. Close one first.`);
+		}
+		const id = String(++lastChat);
+		const log = (event, data) => audit(event, { chat: id, ...data });
+		log('chat_opened');
+		chats.set(id, new Agent(agentOptions, log, () => gate.autoUntil(id) !== null));
+		return { chat: id };
+	}
+
+	function close(id) {
+		const agent = find(id);
+		if (agent.running) throw new Refusal(409, 'Copilot is still working. Stop it first.');
+		gate.stopAuto(id);
+		agent.close();
+		chats.delete(id);
+		audit('chat_closed', { chat: id });
+		if (!chats.size) open();
+	}
+
+	function find(id) {
+		const agent = chats.get(id);
+		if (!agent) throw new Refusal(404, 'That chat was closed.');
+		return agent;
+	}
+
+	/** Every chat in brief, and one in full unless the page already has it. */
+	function overview(wanted, seen) {
+		const id = chats.has(wanted) ? wanted : [...chats.keys()].at(-1);
+		const agent = chats.get(id);
+		const isCurrent = id === wanted && seen === agent.version;
+		return {
+			chats: [...chats].map(([id, { title, running, waiting }]) => ({
+				id,
+				title,
+				running,
+				waiting,
+				autoUntil: gate.autoUntil(id)
+			})),
+			chat: { id, ...(isCurrent ? { version: seen } : agent.state()) }
+		};
+	}
 
 	async function handle(req) {
 		if (!same(req.headers['x-runner-key'] ?? '', key)) throw new Refusal(401, 'Not allowed.');
 		const url = new URL(req.url, 'http://localhost');
 		const token = req.headers['x-unlock-token'];
 		const route = `${req.method} ${url.pathname}`;
-		if (route === 'POST /unlock') return { token: gate.unlock((await readJson(req)).code ?? '') };
+		if (route === 'POST /unlock') {
+			const unlocked = { token: gate.unlock((await readJson(req)).code ?? '') };
+			if (!chats.size) open();
+			return unlocked;
+		}
 		if (route === 'GET /state') {
 			gate.check(token, false);
-			const seen = Number(url.searchParams.get('version'));
-			const state = seen === agent.version ? { version: seen } : agent.state();
-			return { ...state, autoUntil: gate.autoUntil() };
+			return overview(url.searchParams.get('chat'), Number(url.searchParams.get('version')));
 		}
 		const actions = {
-			'POST /prompt': (body) => agent.prompt(body.text),
-			'POST /decide': (body) => agent.decide(body.id, body.allow === true),
-			'POST /stop': () => agent.stop(),
-			'POST /auto': (body) => (body.on === true ? gate.startAuto(body.code ?? '') : gate.stopAuto()),
-			'POST /reset': () => {
-				agent.reset();
-				gate.stopAuto();
+			'POST /open': () => open(),
+			'POST /close': (body) => close(body.chat),
+			'POST /model': (body) => find(body.chat).setModel(body.model),
+			'POST /prompt': (body) => find(body.chat).prompt(body.text),
+			'POST /decide': (body) => find(body.chat).decide(body.id, body.allow === true),
+			'POST /stop': (body) => find(body.chat).stop(),
+			'POST /auto': (body) => {
+				find(body.chat);
+				if (body.on === true) gate.startAuto(body.chat, body.code ?? '');
+				else gate.stopAuto(body.chat);
 			},
 			'POST /lock': () => gate.lock()
 		};
 		if (!Object.hasOwn(actions, route)) throw new Refusal(404, 'Not found.');
 		gate.check(token, true);
-		actions[route](await readJson(req));
-		return {};
+		return (await actions[route](await readJson(req))) ?? {};
 	}
 
 	const server = createServer(async (req, res) => {
@@ -399,7 +502,7 @@ export function createRunner({ secret, key, audit, agent: agentOptions }) {
 		}
 		res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
 	});
-	server.on('close', () => agent.close());
+	server.on('close', () => chats.forEach((agent) => agent.close()));
 	return server;
 }
 

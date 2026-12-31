@@ -29,10 +29,10 @@ async function start(t) {
 		return { status: res.status, body: await res.json() };
 	};
 	const unlock = (at = step()) => call('POST', '/unlock', { body: { code: totp(secret, at) } });
-	const until = async (token, ready) => {
+	const until = async (token, ready, chat = '1') => {
 		for (let i = 0; i < 100; i++) {
-			const { body } = await call('GET', '/state', { token });
-			if (ready(body)) return body;
+			const { body } = await call('GET', `/state?chat=${chat}`, { token });
+			if (ready(body.chat)) return body.chat;
 			await new Promise((r) => setTimeout(r, 50));
 		}
 		assert.fail('timed out');
@@ -54,7 +54,9 @@ test('nothing works without the key and a current unlock', async (t) => {
 		['POST', '/decide'],
 		['POST', '/stop'],
 		['POST', '/auto'],
-		['POST', '/reset']
+		['POST', '/open'],
+		['POST', '/close'],
+		['POST', '/model']
 	]) {
 		assert.equal((await call(method, path)).status, 423, path);
 	}
@@ -92,30 +94,30 @@ test('commands wait for a decision, which is applied once and logged', async (t)
 		[true, 'chose yes'],
 		[false, 'chose no']
 	]) {
-		await call('POST', '/prompt', { token, body: { text: 'go' } });
+		await call('POST', '/prompt', { token, body: { chat: '1', text: 'go' } });
 		const waiting = await until(token, (s) => s.approvals.length);
 		assert.equal(waiting.approvals[0].detail, 'whoami');
-		assert.equal((await call('POST', '/prompt', { token, body: { text: 'x' } })).status, 409);
+		assert.equal((await call('POST', '/prompt', { token, body: { chat: '1', text: 'x' } })).status, 409);
 		const { id } = waiting.approvals[0];
-		assert.equal((await call('POST', '/decide', { token, body: { id, allow } })).status, 200);
-		assert.equal((await call('POST', '/decide', { token, body: { id, allow } })).status, 409);
+		assert.equal((await call('POST', '/decide', { token, body: { chat: '1', id, allow } })).status, 200);
+		assert.equal((await call('POST', '/decide', { token, body: { chat: '1', id, allow } })).status, 409);
 		const done = await until(token, (s) => !s.running);
 		assert.equal(done.entries.at(-1).text, expected);
 	}
 	assert.deepEqual(
 		log.map((l) => l.event),
-		['unlocked', 'prompt', 'allowed', 'prompt', 'denied']
+		['unlocked', 'chat_opened', 'prompt', 'allowed', 'prompt', 'denied']
 	);
 });
 
 test('stop cancels a waiting command, and slash commands are refused', async (t) => {
 	const { call, unlock, until } = await start(t);
 	const { token } = (await unlock()).body;
-	const slash = await call('POST', '/prompt', { token, body: { text: ' /allow-all on' } });
+	const slash = await call('POST', '/prompt', { token, body: { chat: '1', text: ' /allow-all on' } });
 	assert.equal(slash.status, 400);
-	await call('POST', '/prompt', { token, body: { text: 'go' } });
+	await call('POST', '/prompt', { token, body: { chat: '1', text: 'go' } });
 	await until(token, (s) => s.approvals.length);
-	await call('POST', '/stop', { token });
+	await call('POST', '/stop', { token, body: { chat: '1' } });
 	const done = await until(token, (s) => !s.running);
 	assert.equal(done.approvals.length, 0);
 	assert.equal(done.entries.at(-1).text, 'Stopped: cancelled.');
@@ -126,10 +128,10 @@ test('auto-approve needs a fresh code, logs everything and turns itself off', as
 	const { call, unlock, until, log } = await start(t);
 	const at = step();
 	let { token } = (await unlock(at)).body;
-	const auto = (body) => call('POST', '/auto', { token, body: { on: true, ...body } });
-	const isOn = async () => (await call('GET', '/state', { token })).body.autoUntil !== null;
+	const auto = (body) => call('POST', '/auto', { token, body: { chat: '1', on: true, ...body } });
+	const isOn = async () => (await call('GET', '/state', { token })).body.chats[0].autoUntil !== null;
 	const runs = async () => {
-		await call('POST', '/prompt', { token, body: { text: 'go' } });
+		await call('POST', '/prompt', { token, body: { chat: '1', text: 'go' } });
 		const state = await until(token, (s) => !s.running || s.approvals.length);
 		return state.approvals.length ? 'asks' : state.entries.at(-1).text;
 	};
@@ -148,18 +150,54 @@ test('auto-approve needs a fresh code, logs everything and turns itself off', as
 	t.mock.timers.tick(11 * 60_000);
 	assert.equal(await isOn(), false);
 	assert.equal(await runs(), 'asks');
-	await call('POST', '/stop', { token });
+	await call('POST', '/stop', { token, body: { chat: '1' } });
 	await until(token, (s) => !s.running);
 
-	for (const path of ['/reset', '/lock', '/auto']) {
+	for (const path of ['/lock', '/auto']) {
 		t.mock.timers.tick(60_000);
 		assert.equal((await auto({ code: totp(secret, step()) })).status, 200, path);
 		assert.equal(await isOn(), true);
-		await call('POST', path, { token, body: {} });
+		await call('POST', path, { token, body: { chat: '1' } });
 		if (path === '/lock') {
 			t.mock.timers.tick(60_000);
 			token = (await unlock()).body.token;
 		}
 		assert.equal(await isOn(), false, path);
 	}
+});
+
+test('chats run side by side with their own models and auto-approve', async (t) => {
+	const { call, unlock, until } = await start(t);
+	const at = step();
+	const { token } = (await unlock(at)).body;
+	const post = (path, body) => call('POST', path, { token, body });
+	const { chat } = (await post('/open')).body;
+	assert.equal(chat, '2');
+
+	const { models } = await until(token, (s) => s.models.length, chat);
+	assert.deepEqual(models.map((m) => m.id), ['auto', 'small']);
+	await until(token, (s) => s.models.length, '1');
+	assert.equal((await post('/model', { chat, model: 'nope' })).status, 400);
+	assert.equal((await post('/model', { chat, model: 'small' })).status, 200);
+	for (const [id, expected] of [
+		['1', 'using auto'],
+		['2', 'using small']
+	]) {
+		await post('/prompt', { chat: id, text: 'which model?' });
+		const done = await until(token, (s) => s.entries.length > 1 && !s.running, id);
+		assert.equal(done.entries.at(-1).text, expected);
+	}
+
+	assert.equal((await post('/auto', { chat, on: true, code: totp(secret, at + 1) })).status, 200);
+	await post('/prompt', { chat: '1', text: 'go' });
+	await post('/prompt', { chat, text: 'go' });
+	const other = await until(token, (s) => s.entries.length > 3 && !s.running, chat);
+	assert.equal(other.entries.at(-1).text, 'chose yes');
+	assert.equal((await until(token, (s) => s.approvals.length)).running, true);
+
+	assert.equal((await post('/close', { chat: '1' })).status, 409, 'closed while working');
+	assert.equal((await post('/close', { chat })).status, 200);
+	assert.equal((await post('/prompt', { chat, text: 'go' })).status, 404);
+	for (let i = 0; i < 3; i++) assert.equal((await post('/open')).status, 200);
+	assert.equal((await post('/open')).status, 409, 'went over the limit');
 });

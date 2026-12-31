@@ -6,6 +6,18 @@ const say = (text) =>
 		params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } }
 	});
 let prompt;
+let model = 'auto';
+const configOptions = () => [
+	{
+		id: 'model',
+		currentValue: model,
+		options: [
+			{ value: 'auto', name: 'Auto', description: 'Picks for you' },
+			{ value: 'auto', name: 'Auto', description: 'Listed twice, as Copilot does' },
+			{ value: 'small', name: 'Small', description: 'Low cost' }
+		]
+	}
+];
 const finish = (stopReason) => send({ id: prompt, result: { stopReason } });
 
 require('node:readline')
@@ -13,9 +25,17 @@ require('node:readline')
 	.on('line', (line) => {
 		const m = JSON.parse(line);
 		if (m.method === 'initialize') send({ id: m.id, result: {} });
-		if (m.method === 'session/new') send({ id: m.id, result: { sessionId: 's' } });
+		if (m.method === 'session/new') send({ id: m.id, result: { sessionId: 's', configOptions: configOptions() } });
+		if (m.method === 'session/set_config_option' && m.params.configId === 'model') {
+			model = m.params.value;
+			send({ id: m.id, result: { configOptions: configOptions() } });
+		}
 		if (m.method === 'session/prompt') {
 			prompt = m.id;
+			if (m.params.prompt[0].text === 'which model?') {
+				say(`using ${model}`);
+				return finish('end_turn');
+			}
 			send({
 				id: 'ask',
 				method: 'session/request_permission',

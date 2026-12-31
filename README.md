@@ -86,8 +86,10 @@ changing `remote/runner.mjs`, or with `-NewKey` to replace the authenticator key
   locks after 30 minutes without a prompt or decision, and after 8 hours.
 - It runs in your Windows session: disconnecting Remote Desktop is fine, but after
   signing out or a reboot you must sign in to Windows again.
-- Auto-approve skips every approval for 30 minutes. It needs a new code, and ends
-  early when the page locks or a new conversation starts.
+- Up to four chats run at once, each a separate Copilot with its own model. They
+  share this folder, so avoid having two edit the same files.
+- Auto-approve skips every approval in one chat for 30 minutes. It needs a new code
+  and ends early when the page locks or the chat closes.
 - Prompts and decisions are recorded in `C:\mono-trader-remote\audit.log`.
 - To turn it off: `Disable-ScheduledTask mono-trader-remote`, then stop the process
   listening on port 3003.
