@@ -77,12 +77,12 @@ test('codes are single use and guessing is cut off', async (t) => {
 	assert.equal((await unlock(at + 1)).status, 429);
 });
 
-test('unlock expires when idle, and polling does not extend it', async (t) => {
+test('one code lasts an hour, however much the page is used', async (t) => {
 	t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
 	const { call, unlock } = await start(t);
 	const { token } = (await unlock()).body;
 	t.mock.timers.tick(59 * 60_000);
-	assert.equal((await call('GET', '/state', { token })).status, 200);
+	assert.equal((await call('POST', '/open', { token })).status, 200);
 	t.mock.timers.tick(2 * 60_000);
 	assert.equal((await call('GET', '/state', { token })).status, 423);
 });
@@ -123,53 +123,64 @@ test('stop cancels a waiting command, and slash commands are refused', async (t)
 	assert.equal(done.entries.at(-1).text, 'Stopped: cancelled.');
 });
 
-test('auto-approve needs a fresh code, logs everything and turns itself off', async (t) => {
+test('auto-approve needs no second code, is logged and ends with the unlock', async (t) => {
 	t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
 	const { call, unlock, until, log } = await start(t);
-	const at = step();
-	let { token } = (await unlock(at)).body;
-	const auto = (body) => call('POST', '/auto', { token, body: { chat: '1', on: true, ...body } });
-	const isOn = async () => (await call('GET', '/state', { token })).body.chats[0].autoUntil !== null;
+	let { token } = (await unlock()).body;
+	const auto = (on) => call('POST', '/auto', { token, body: { chat: '1', on } });
+	const isOn = async () => (await call('GET', '/state', { token })).body.chats[0].auto;
 	const runs = async () => {
 		await call('POST', '/prompt', { token, body: { chat: '1', text: 'go' } });
 		const state = await until(token, (s) => !s.running || s.approvals.length);
 		return state.approvals.length ? 'asks' : state.entries.at(-1).text;
 	};
+	const stop = async () => {
+		await call('POST', '/stop', { token, body: { chat: '1' } });
+		await until(token, (s) => !s.running);
+	};
 
-	assert.equal((await auto({})).status, 403);
-	assert.equal((await auto({ code: totp(secret, at) })).status, 403, 'reused the unlock code');
 	assert.equal(await isOn(), false);
-	assert.equal((await auto({ code: totp(secret, at + 1) })).status, 200);
+	assert.equal((await auto(true)).status, 200);
 	assert.equal(await runs(), 'chose yes');
 	assert.equal(log.at(-1).event, 'auto_allowed');
 	assert.equal(log.at(-1).detail, 'whoami');
-
-	// It lasts the full hour without a prompt, but using the page does not extend it.
-	t.mock.timers.tick(59 * 60_000);
-	assert.equal(await runs(), 'chose yes');
-	t.mock.timers.tick(2 * 60_000);
-	assert.equal(await isOn(), false);
+	await auto(false);
 	assert.equal(await runs(), 'asks');
-	await call('POST', '/stop', { token, body: { chat: '1' } });
-	await until(token, (s) => !s.running);
+	await stop();
 
-	for (const path of ['/lock', '/auto']) {
-		t.mock.timers.tick(60_000);
-		assert.equal((await auto({ code: totp(secret, step()) })).status, 200, path);
+	// Neither the hour ending nor locking leaves it on for the next unlock.
+	for (const end of [
+		() => t.mock.timers.tick(61 * 60_000),
+		() => call('POST', '/lock', { token })
+	]) {
+		await auto(true);
 		assert.equal(await isOn(), true);
-		await call('POST', path, { token, body: { chat: '1' } });
-		if (path === '/lock') {
-			t.mock.timers.tick(60_000);
-			token = (await unlock()).body.token;
-		}
-		assert.equal(await isOn(), false, path);
+		await end();
+		assert.equal((await auto(true)).status, 423);
+		t.mock.timers.tick(60_000);
+		token = (await unlock()).body.token;
+		assert.equal(await isOn(), false);
 	}
+	assert.equal(await runs(), 'asks');
+});
+
+test('work still running when the hour ends waits for approval', async (t) => {
+	t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+	const { call, unlock, until } = await start(t);
+	let { token } = (await unlock()).body;
+	await until(token, (s) => s.models.length);
+	await call('POST', '/auto', { token, body: { chat: '1', on: true } });
+	await call('POST', '/prompt', { token, body: { chat: '1', text: 'go slowly' } });
+	t.mock.timers.tick(61 * 60_000);
+	await new Promise((r) => setTimeout(r, 600));
+	token = (await unlock()).body.token;
+	const state = await until(token, (s) => s.approvals.length || !s.running);
+	assert.equal(state.approvals.length, 1);
 });
 
 test('chats run side by side with their own models and auto-approve', async (t) => {
 	const { call, unlock, until } = await start(t);
-	const at = step();
-	const { token } = (await unlock(at)).body;
+	const { token } = (await unlock()).body;
 	const post = (path, body) => call('POST', path, { token, body });
 	const { chat } = (await post('/open')).body;
 	assert.equal(chat, '2');
@@ -188,7 +199,7 @@ test('chats run side by side with their own models and auto-approve', async (t) 
 		assert.equal(done.entries.at(-1).text, expected);
 	}
 
-	assert.equal((await post('/auto', { chat, on: true, code: totp(secret, at + 1) })).status, 200);
+	assert.equal((await post('/auto', { chat, on: true })).status, 200);
 	await post('/prompt', { chat: '1', text: 'go' });
 	await post('/prompt', { chat, text: 'go' });
 	const other = await until(token, (s) => s.entries.length > 3 && !s.running, chat);

@@ -19,7 +19,7 @@ use serde::Deserialize;
 use crate::auth::{ApiError, AppState, admin::Actor, cookie_value, internal};
 
 const COOKIE_NAME: &str = "__Host-remote";
-const COOKIE_SECS: u32 = 8 * 60 * 60;
+const COOKIE_SECS: u32 = 60 * 60;
 
 #[derive(Default)]
 pub struct Remote {

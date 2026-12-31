@@ -36,7 +36,8 @@ require('node:readline')
 				say(`using ${model}`);
 				return finish('end_turn');
 			}
-			send({
+			const slowly = m.params.prompt[0].text === 'go slowly';
+			const ask = {
 				id: 'ask',
 				method: 'session/request_permission',
 				params: {
@@ -47,7 +48,8 @@ require('node:readline')
 						{ optionId: 'no', kind: 'reject_once' }
 					]
 				}
-			});
+			};
+			setTimeout(() => send(ask), slowly ? 300 : 0);
 		}
 		if (m.id === 'ask' && m.result.outcome.optionId) {
 			say('chose ');

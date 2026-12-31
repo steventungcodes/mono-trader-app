@@ -29,7 +29,7 @@
 		title: string;
 		running: boolean;
 		waiting: boolean;
-		autoUntil: number | null;
+		auto: boolean;
 	};
 
 	const MAX_CHATS = 4;
@@ -52,12 +52,10 @@
 	let code = $state('');
 	let drafts = $state<Record<string, string>>({});
 	let busy = $state(false);
-	let askingAuto = $state(false);
-	let autoCode = $state('');
+	let until = $state(0);
 	let now = $state(Date.now());
 
-	const autoUntil = $derived(tabs.find((tab) => tab.id === chat.id)?.autoUntil ?? null);
-	const autoLeft = $derived(autoUntil ? countdown(autoUntil - now) : '');
+	const auto = $derived(tabs.find((tab) => tab.id === chat.id)?.auto ?? false);
 	const model = $derived(chat.models.find((m) => m.id === chat.model));
 
 	function countdown(ms: number) {
@@ -94,6 +92,7 @@
 		// Another chat was picked while this was loading.
 		if (selected !== wanted) return;
 		now = Date.now();
+		until = next.until;
 		tabs = next.chats;
 		selected = next.chat.id;
 		if (next.chat.entries) chat = next.chat;
@@ -136,15 +135,14 @@
 		if (await act('/prompt', { chat: id, text: drafts[id] })) drafts[id] = '';
 	}
 
-	async function startAuto(event: SubmitEvent) {
-		event.preventDefault();
-		if (await act('/auto', { chat: chat.id, on: true, code: autoCode.replace(/\s/g, '') })) askingAuto = false;
-		autoCode = '';
+	function startAuto() {
+		const question =
+			'Turn on auto-approve? Until the page locks, this chat will run any command and change any file on the VM without asking.';
+		if (confirm(question)) act('/auto', { chat: chat.id, on: true });
 	}
 
 	async function select(id: string) {
 		selected = id;
-		askingAuto = false;
 		error = '';
 		await refresh();
 	}
@@ -159,7 +157,7 @@
 
 	async function closeChat() {
 		if (chat.entries.length && !confirm('Close this chat? Copilot will forget it.')) return;
-		if (await act('/close', { chat: chat.id })) askingAuto = false;
+		await act('/close', { chat: chat.id });
 	}
 
 	function tabStatus(tab: Tab) {
@@ -171,7 +169,6 @@
 		tabs = [];
 		chat = NO_CHAT;
 		selected = '';
-		askingAuto = false;
 		error = '';
 	}
 </script>
@@ -182,11 +179,16 @@
 
 <div class="flex max-w-3xl min-w-0 flex-col gap-6">
 	<div class="sticky top-0 z-10 -mx-4 grid min-w-0 gap-3 border-b bg-background px-4 pb-3">
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2">
 			<h1 class="mr-auto text-lg font-medium">Remote Code</h1>
 			{#if view === 'open'}
-				<Button
-					variant="outline"
+				<span class="text-xs text-muted-foreground">
+					Code needed in
+					<span role="timer" aria-label="Time until a new code is needed" class="tabular-nums"
+						>{countdown(until - now)}</span
+					>
+				</span>
+				<Button					variant="outline"
 					size="sm"
 					disabled={busy || tabs.length >= MAX_CHATS}
 					onclick={openChat}>New chat</Button
@@ -208,7 +210,7 @@
 					>
 						<span class="truncate">{tab.title}</span>
 						<span class={['text-xs', tab.waiting ? 'font-medium' : 'text-muted-foreground']}>
-							{tabStatus(tab)}{tab.autoUntil ? ', auto' : ''}
+							{tabStatus(tab)}{tab.auto ? ', auto' : ''}
 						</span>
 					</button>
 				{/each}
@@ -229,60 +231,26 @@
 						<NativeSelect.Option value="">Loading models</NativeSelect.Option>
 					{/each}
 				</NativeSelect.Root>
-				{#if !autoUntil}
-					<Button
-						variant="outline"
-						size="sm"
-						aria-expanded={askingAuto}
-						onclick={() => (askingAuto = !askingAuto)}>Auto-approve</Button
-					>
+				{#if !auto}
+					<Button variant="outline" size="sm" disabled={busy} onclick={startAuto}>
+						Auto-approve
+					</Button>
 				{/if}
 				<Button variant="outline" size="sm" disabled={busy || chat.running} onclick={closeChat}>
 					Close chat
 				</Button>
 			</div>
-			{#if autoUntil}
+			{#if auto}
 				<div
 					class="flex items-center gap-3 rounded-lg border-2 border-destructive px-3 py-2 text-sm"
 				>
-					<p class="mr-auto">
-						<strong>Auto-approve is on</strong> in this chat. Time left:
-						<span role="timer" aria-label="Auto-approve time left" class="font-medium tabular-nums"
-							>{autoLeft}</span
-						>
-					</p>
+					<p class="mr-auto"><strong>Auto-approve is on</strong> in this chat.</p>
 					<Button
 						size="sm"
 						disabled={busy}
 						onclick={() => act('/auto', { chat: chat.id, on: false })}>Turn off</Button
 					>
 				</div>
-			{:else if askingAuto}
-				<form class="grid gap-3 rounded-lg border p-3 text-sm" onsubmit={startAuto}>
-					<p>
-						For 1 hour, this chat will run any command and change any file on the VM without
-						asking.
-					</p>
-					<div class="grid max-w-xs gap-2">
-						<Label for="auto-code">New authenticator code</Label>
-						<Input
-							id="auto-code"
-							inputmode="numeric"
-							autocomplete="one-time-code"
-							required
-							maxlength={7}
-							aria-describedby="auto-hint"
-							bind:value={autoCode}
-						/>
-						<p id="auto-hint" class="text-xs text-muted-foreground">
-							Each code works once, so wait for the next one if you just used it.
-						</p>
-					</div>
-					<div class="flex gap-2">
-						<Button type="submit" variant="destructive" disabled={busy}>Turn on</Button>
-						<Button variant="outline" onclick={() => (askingAuto = false)}>Cancel</Button>
-					</div>
-				</form>
 			{/if}
 		{/if}
 		{#if error}

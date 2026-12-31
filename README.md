@@ -82,14 +82,14 @@ with full access to the VM. Run `.\setup-remote.ps1` once, as administrator in y
 own terminal, to link an authenticator app and start the helper. Re-run it after
 changing `remote/runner.mjs`, or with `-NewKey` to replace the authenticator key.
 
-- The helper checks the code itself, so the website alone cannot unlock it. It
-  locks after 1 hour without a prompt or decision, and after 8 hours.
+- The helper checks the code itself, so the website alone cannot unlock it. One
+  code covers every chat for 1 hour, then a new one is needed.
 - It runs in your Windows session: disconnecting Remote Desktop is fine, but after
   signing out or a reboot you must sign in to Windows again.
 - Up to four chats run at once, each a separate Copilot with its own model. They
   share this folder, so avoid having two edit the same files.
-- Auto-approve skips every approval in one chat for 1 hour. It needs a new code
-  and ends early when the page locks or the chat closes.
+- Auto-approve skips every approval in one chat until the page locks. It is off
+  again after each unlock, and unfinished work then waits for approval.
 - Prompts and decisions are recorded in `C:\mono-trader-remote\audit.log`.
 - To turn it off: `Disable-ScheduledTask mono-trader-remote`, then stop the process
   listening on port 3003.

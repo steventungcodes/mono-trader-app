@@ -10,9 +10,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 const STEP_SECONDS = 30;
-const IDLE_MS = 60 * 60_000;
-const MAX_UNLOCK_MS = 8 * 60 * 60_000;
-const AUTO_MS = 60 * 60_000;
+const UNLOCK_MS = 60 * 60_000;
 const FAILURE_WINDOW_MS = 15 * 60_000;
 const MAX_FAILURES = 5;
 const MAX_PROMPT_CHARS = 20_000;
@@ -53,8 +51,8 @@ class Gate {
 		this.#audit = audit;
 	}
 
-	/** Throws unless `code` is current and has not been used before. */
-	#verify(code, failureEvent) {
+	/** One code allows everything, in every chat, for an hour. */
+	unlock(code) {
 		const now = Date.now();
 		this.#failures = this.#failures.filter((at) => at > now - FAILURE_WINDOW_MS);
 		if (this.#failures.length >= MAX_FAILURES) {
@@ -67,51 +65,39 @@ class Gate {
 		);
 		if (step === undefined) {
 			this.#failures.push(now);
-			this.#audit(failureEvent);
+			this.#audit('unlock_failed');
 			throw new Refusal(403, 'That code is not valid. Wait for a new one and try again.');
 		}
 		this.#lastStep = step;
 		this.#failures = [];
-	}
-
-	unlock(code) {
-		this.#verify(code, 'unlock_failed');
-		const now = Date.now();
 		const token = randomBytes(32).toString('hex');
-		this.#unlock = { token, idleAt: now + IDLE_MS, endsAt: now + MAX_UNLOCK_MS, auto: new Map() };
+		this.#unlock = { token, until: now + UNLOCK_MS, auto: new Set() };
 		this.#audit('unlocked');
 		return token;
 	}
 
-	/** Only actions extend the unlock; an open page that just polls does not. */
-	check(token, isAction) {
-		const now = Date.now();
-		if (this.#unlock && now >= Math.min(this.#unlock.idleAt, this.#unlock.endsAt)) this.lock();
+	/** When a new code is needed. Using the page does not extend it. */
+	get until() {
+		return this.#unlock?.until ?? 0;
+	}
+
+	check(token) {
+		if (this.#unlock && Date.now() >= this.until) this.lock();
 		if (!this.#unlock || !token || !same(token, this.#unlock.token)) {
 			throw new Refusal(423, 'Locked. Enter a code from your authenticator app.');
 		}
-		if (isAction) this.#unlock.idleAt = now + IDLE_MS;
 	}
 
-	/** Approves everything in one chat for a while. Needs its own code, not just an unlock. */
-	startAuto(chat, code) {
-		this.#verify(code, 'auto_failed');
-		this.#unlock.auto.set(chat, Date.now() + AUTO_MS);
-		this.#audit('auto_on', { chat });
+	/** Approves everything in one chat until the unlock ends. */
+	setAuto(chat, on) {
+		if (this.isAuto(chat) === on) return;
+		if (on) this.#unlock.auto.add(chat);
+		else this.#unlock.auto.delete(chat);
+		this.#audit(on ? 'auto_on' : 'auto_off', { chat });
 	}
 
-	stopAuto(chat) {
-		if (!this.autoUntil(chat)) return;
-		this.#unlock.auto.delete(chat);
-		this.#audit('auto_off', { chat });
-	}
-
-	/** When auto-approve ends for a chat, or null if it is off. It never outlives the unlock. */
-	autoUntil(chat) {
-		if (!this.#unlock) return null;
-		const { idleAt, endsAt, auto } = this.#unlock;
-		const until = Math.min(idleAt, endsAt, auto.get(chat) ?? 0);
-		return Date.now() < until ? until : null;
+	isAuto(chat) {
+		return Date.now() < this.until && this.#unlock.auto.has(chat);
 	}
 
 	lock() {
@@ -420,14 +406,14 @@ export function createRunner({ secret, key, audit, agent: agentOptions }) {
 		const id = String(++lastChat);
 		const log = (event, data) => audit(event, { chat: id, ...data });
 		log('chat_opened');
-		chats.set(id, new Agent(agentOptions, log, () => gate.autoUntil(id) !== null));
+		chats.set(id, new Agent(agentOptions, log, () => gate.isAuto(id)));
 		return { chat: id };
 	}
 
 	function close(id) {
 		const agent = find(id);
 		if (agent.running) throw new Refusal(409, 'Copilot is still working. Stop it first.');
-		gate.stopAuto(id);
+		gate.setAuto(id, false);
 		agent.close();
 		chats.delete(id);
 		audit('chat_closed', { chat: id });
@@ -446,12 +432,13 @@ export function createRunner({ secret, key, audit, agent: agentOptions }) {
 		const agent = chats.get(id);
 		const isCurrent = id === wanted && seen === agent.version;
 		return {
+			until: gate.until,
 			chats: [...chats].map(([id, { title, running, waiting }]) => ({
 				id,
 				title,
 				running,
 				waiting,
-				autoUntil: gate.autoUntil(id)
+				auto: gate.isAuto(id)
 			})),
 			chat: { id, ...(isCurrent ? { version: seen } : agent.state()) }
 		};
@@ -468,7 +455,7 @@ export function createRunner({ secret, key, audit, agent: agentOptions }) {
 			return unlocked;
 		}
 		if (route === 'GET /state') {
-			gate.check(token, false);
+			gate.check(token);
 			return overview(url.searchParams.get('chat'), Number(url.searchParams.get('version')));
 		}
 		const actions = {
@@ -480,13 +467,12 @@ export function createRunner({ secret, key, audit, agent: agentOptions }) {
 			'POST /stop': (body) => find(body.chat).stop(),
 			'POST /auto': (body) => {
 				find(body.chat);
-				if (body.on === true) gate.startAuto(body.chat, body.code ?? '');
-				else gate.stopAuto(body.chat);
+				gate.setAuto(body.chat, body.on === true);
 			},
 			'POST /lock': () => gate.lock()
 		};
 		if (!Object.hasOwn(actions, route)) throw new Refusal(404, 'Not found.');
-		gate.check(token, true);
+		gate.check(token);
 		return (await actions[route](await readJson(req))) ?? {};
 	}
 
