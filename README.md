@@ -25,10 +25,15 @@ accounts are stored in `backend/data/app.db`, which Git ignores.
 
 ## Tests
 
-```sh
-cd backend
-cargo test
+```powershell
+.\test.ps1          # everything
+.\test.ps1 -Quick   # without the browser tests
 ```
+
+This covers the backend, the Remote Code helper, page types and full browser tests
+in Microsoft Edge. Each browser test gets its own copy of the site with an empty
+database, so live data is never touched. Stop a running `cargo run` first, because
+it locks the file being built. See `AGENTS.md` for where new tests go.
 
 ## Deployment
 
@@ -79,5 +84,3 @@ changing `remote/runner.mjs`, or with `-NewKey` to replace the authenticator key
 - Prompts and decisions are recorded in `C:\mono-trader-remote\audit.log`.
 - To turn it off: `Disable-ScheduledTask mono-trader-remote`, then stop the process
   listening on port 3003.
-
-Test the helper with `node --test` in `remote`.

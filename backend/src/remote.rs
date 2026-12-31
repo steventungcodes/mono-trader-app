@@ -35,7 +35,7 @@ impl Remote {
         Self {
             owner: env::var("REMOTE_OWNER").ok().filter(|o| !o.is_empty()),
             key_file: env::var("REMOTE_KEY_FILE").unwrap_or_default().into(),
-            url: "http://127.0.0.1:3003".into(),
+            url: env::var("REMOTE_URL").unwrap_or_else(|_| "http://127.0.0.1:3003".into()),
             // A proxy would see the helper's key.
             client: reqwest::Client::builder()
                 .no_proxy()
