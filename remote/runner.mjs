@@ -10,9 +10,9 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 const STEP_SECONDS = 30;
-const IDLE_MS = 30 * 60_000;
+const IDLE_MS = 60 * 60_000;
 const MAX_UNLOCK_MS = 8 * 60 * 60_000;
-const AUTO_MS = 30 * 60_000;
+const AUTO_MS = 60 * 60_000;
 const FAILURE_WINDOW_MS = 15 * 60_000;
 const MAX_FAILURES = 5;
 const MAX_PROMPT_CHARS = 20_000;

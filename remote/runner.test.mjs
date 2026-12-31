@@ -81,7 +81,7 @@ test('unlock expires when idle, and polling does not extend it', async (t) => {
 	t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
 	const { call, unlock } = await start(t);
 	const { token } = (await unlock()).body;
-	t.mock.timers.tick(29 * 60_000);
+	t.mock.timers.tick(59 * 60_000);
 	assert.equal((await call('GET', '/state', { token })).status, 200);
 	t.mock.timers.tick(2 * 60_000);
 	assert.equal((await call('GET', '/state', { token })).status, 423);
@@ -144,10 +144,10 @@ test('auto-approve needs a fresh code, logs everything and turns itself off', as
 	assert.equal(log.at(-1).event, 'auto_allowed');
 	assert.equal(log.at(-1).detail, 'whoami');
 
-	// It ends on time even though the page is still in use.
-	t.mock.timers.tick(20 * 60_000);
+	// It lasts the full hour without a prompt, but using the page does not extend it.
+	t.mock.timers.tick(59 * 60_000);
 	assert.equal(await runs(), 'chose yes');
-	t.mock.timers.tick(11 * 60_000);
+	t.mock.timers.tick(2 * 60_000);
 	assert.equal(await isOn(), false);
 	assert.equal(await runs(), 'asks');
 	await call('POST', '/stop', { token, body: { chat: '1' } });

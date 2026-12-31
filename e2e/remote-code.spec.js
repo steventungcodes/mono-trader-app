@@ -62,6 +62,14 @@ test('auto-approve runs commands without asking until turned off', async ({ page
 	await page.getByLabel('New authenticator code').fill(totp(REMOTE_SECRET, step + 1));
 	await page.getByRole('button', { name: 'Turn on' }).click();
 	await expect(page.getByText('Auto-approve is on')).toBeVisible();
+	const timer = page.getByRole('timer');
+	await expect(timer).toHaveText(/^(60:00|59:[0-5]\d)$/);
+	const seconds = async () => {
+		const [minutes, rest] = (await timer.textContent()).split(':').map(Number);
+		return minutes * 60 + rest;
+	};
+	const before = await seconds();
+	await expect.poll(seconds).toBeLessThan(before);
 
 	await page.getByLabel('Prompt').fill('go');
 	await page.getByRole('button', { name: 'Send' }).click();
@@ -70,6 +78,7 @@ test('auto-approve runs commands without asking until turned off', async ({ page
 
 	await page.getByRole('button', { name: 'Turn off' }).click();
 	await expect(page.getByText('Auto-approve is on')).toBeHidden();
+	await expect(timer).toBeHidden();
 	await page.getByLabel('Prompt').fill('go again');
 	await page.getByRole('button', { name: 'Send' }).click();
 	await expect(page.getByRole('heading', { name: 'Run this command?' })).toBeVisible();

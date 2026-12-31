@@ -54,9 +54,16 @@
 	let busy = $state(false);
 	let askingAuto = $state(false);
 	let autoCode = $state('');
+	let now = $state(Date.now());
 
 	const autoUntil = $derived(tabs.find((tab) => tab.id === chat.id)?.autoUntil ?? null);
+	const autoLeft = $derived(autoUntil ? countdown(autoUntil - now) : '');
 	const model = $derived(chat.models.find((m) => m.id === chat.model));
+
+	function countdown(ms: number) {
+		const seconds = Math.max(0, Math.ceil(ms / 1000));
+		return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+	}
 
 	/** Returns the reply, or null after updating the page to explain the failure. */
 	async function request(method: string, path: string, body?: unknown) {
@@ -86,6 +93,7 @@
 		const next = await res.json();
 		// Another chat was picked while this was loading.
 		if (selected !== wanted) return;
+		now = Date.now();
 		tabs = next.chats;
 		selected = next.chat.id;
 		if (next.chat.entries) chat = next.chat;
@@ -100,7 +108,11 @@
 			timer = setTimeout(poll, 1500);
 		}
 		poll();
-		return () => clearTimeout(timer);
+		const clock = setInterval(() => (now = Date.now()), 1000);
+		return () => {
+			clearTimeout(timer);
+			clearInterval(clock);
+		};
 	});
 
 	async function act(path: string, body: unknown = {}) {
@@ -234,9 +246,10 @@
 					class="flex items-center gap-3 rounded-lg border-2 border-destructive px-3 py-2 text-sm"
 				>
 					<p class="mr-auto">
-						<strong>Auto-approve is on</strong> in this chat until {new Date(
-							autoUntil
-						).toLocaleTimeString([], { timeStyle: 'short' })}.
+						<strong>Auto-approve is on</strong> in this chat. Time left:
+						<span role="timer" aria-label="Auto-approve time left" class="font-medium tabular-nums"
+							>{autoLeft}</span
+						>
 					</p>
 					<Button
 						size="sm"
@@ -247,7 +260,7 @@
 			{:else if askingAuto}
 				<form class="grid gap-3 rounded-lg border p-3 text-sm" onsubmit={startAuto}>
 					<p>
-						For 30 minutes, this chat will run any command and change any file on the VM without
+						For 1 hour, this chat will run any command and change any file on the VM without
 						asking.
 					</p>
 					<div class="grid max-w-xs gap-2">
