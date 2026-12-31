@@ -13,6 +13,11 @@ $node = (Get-Command node).Source
 
 if (-not (Test-Path $copilot)) { throw "Copilot was not found at $copilot" }
 
+# The helper runs these as administrator, so nobody else may be able to replace them.
+. "$PSScriptRoot\ops\assert-protected.ps1"
+Assert-Protected $copilot
+Assert-Protected $node
+
 # Only SYSTEM and Administrators may read this folder, not the website's account.
 New-Item -ItemType Directory -Force $dest | Out-Null
 icacls $dest /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null

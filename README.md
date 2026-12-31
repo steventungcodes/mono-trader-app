@@ -51,6 +51,13 @@ Caddy (`C:\caddy\Caddyfile`) serves `C:\mono-trader-app\www` and forwards
 `/api/*` to the service. The backend must stay bound to loopback, because it
 trusts the client IP that Caddy sends.
 
+Caddy runs as SYSTEM, so its folder is for administrators only and its admin API is
+off (`admin off` in the Caddyfile). `caddy reload` therefore does not work: apply
+changes with `Restart-Service caddy`. The folders holding Copilot
+(`C:\ProgramData\npm-global`) and Rust (`C:\Rust`) must also be writable only by
+administrators, because both are run as administrator. `setup-remote.ps1` checks
+Copilot's and stops if it isn't.
+
 Backend settings are environment variables:
 
 | Variable        | Default          |
