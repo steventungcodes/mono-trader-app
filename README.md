@@ -1,0 +1,83 @@
+# mono-trader-app
+
+- `frontend/`: SvelteKit + TypeScript
+- `backend/`: Rust + Axum
+
+## Development
+
+Run each in its own terminal, from the repo root:
+
+```sh
+cd frontend
+npm install
+npm run dev
+```
+
+```sh
+cd backend
+cargo run
+```
+
+The backend listens on http://127.0.0.1:3000; check it with `GET /health`.
+
+The frontend dev server forwards `/api` to the backend, so run both. Local
+accounts are stored in `backend/data/app.db`, which Git ignores.
+
+## Tests
+
+```sh
+cd backend
+cargo test
+```
+
+## Deployment
+
+From an administrator PowerShell on the VM, run `.\deploy.ps1`. It builds
+everything, copies it to `C:\mono-trader-app` and restarts the `mono-trader-api`
+service on `127.0.0.1:3001`. Accounts are kept in
+`C:\mono-trader-app\data\app.db`; back that folder up.
+
+Caddy (`C:\caddy\Caddyfile`) serves `C:\mono-trader-app\www` and forwards
+`/api/*` to the service. The backend must stay bound to loopback, because it
+trusts the client IP that Caddy sends.
+
+Backend settings are environment variables:
+
+| Variable        | Default          |
+| --------------- | ---------------- |
+| `DATABASE_PATH` | `data/app.db`    |
+| `BIND_ADDR`     | `127.0.0.1:3000` |
+| `ENV_FILE`      | `../.env`        |
+
+## Administration
+
+Admins manage accounts, roles and whether sign up is open at `/users`. Roles are
+labels only; access is controlled by `users.is_admin`. The first admin has to be
+set in the database: `UPDATE users SET is_admin = 1 WHERE username = '...'`.
+
+## Discord bot
+
+Admins control the bot at `/discord-bot`. It runs inside the backend and reads
+`DISCORD_BOT_TOKEN` from the env file each time it is turned on. To set or change
+the token, edit `.env` in this folder, run `.\deploy.ps1`, then turn the bot on.
+Use a separate bot for local development so two copies don't answer at once.
+
+To add a slash command, add it to `COMMANDS` and `interaction_create` in
+`backend/src/bot.rs`.
+
+## Remote Code
+
+`/remote-code` lets the site owner (`REMOTE_OWNER` in `.env`) prompt Copilot
+with full access to the VM. Run `.\setup-remote.ps1` once, as administrator in your
+own terminal, to link an authenticator app and start the helper. Re-run it after
+changing `remote/runner.mjs`, or with `-NewKey` to replace the authenticator key.
+
+- The helper checks the code itself, so the website alone cannot unlock it. It
+  locks after 30 minutes without a prompt or decision, and after 8 hours.
+- It runs in your Windows session: disconnecting Remote Desktop is fine, but after
+  signing out or a reboot you must sign in to Windows again.
+- Prompts and decisions are recorded in `C:\mono-trader-remote\audit.log`.
+- To turn it off: `Disable-ScheduledTask mono-trader-remote`, then stop the process
+  listening on port 3003.
+
+Test the helper with `node --test` in `remote`.
