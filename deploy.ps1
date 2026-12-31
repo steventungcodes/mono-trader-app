@@ -12,6 +12,25 @@ function Invoke-Native([scriptblock]$Command) {
     if ($LASTEXITCODE -ne 0) { throw "Failed ($LASTEXITCODE): $Command" }
 }
 
+# This builds the files as they are now, which could include another chat's unfinished work.
+function Assert-Committed {
+    $changes = git -C $PSScriptRoot status --porcelain
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check for uncommitted changes' }
+    if ($changes) { throw "Not deploying: there are uncommitted changes.`n$($changes -join "`n")" }
+}
+
+Assert-Committed
+$turn = [Threading.Mutex]::new($false, 'Global\mono-trader-deploy')
+try {
+    if (-not $turn.WaitOne(0)) {
+        Write-Host 'Waiting for another deployment to finish.'
+        if (-not $turn.WaitOne([TimeSpan]::FromMinutes(20))) { throw 'Another deployment is still running' }
+        Assert-Committed
+    }
+} catch [Threading.AbandonedMutexException] {
+    # The previous deployment was stopped partway. It is now this one's turn.
+}
+
 Push-Location "$PSScriptRoot\frontend"
 try {
     # Not "npm ci": it deletes node_modules, which breaks a running dev server.

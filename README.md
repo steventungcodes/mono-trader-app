@@ -37,8 +37,8 @@ it locks the file being built. See `AGENTS.md` for where new tests go.
 
 ## Deployment
 
-From an administrator PowerShell on the VM, run `.\deploy.ps1`. It builds
-everything, copies it to `C:\mono-trader-app` and restarts the `mono-trader-api`
+From an administrator PowerShell on the VM, run `.\deploy.ps1`. It needs
+everything to be committed first, then builds it, copies it to `C:\mono-trader-app` and restarts the `mono-trader-api`
 service on `127.0.0.1:3001`. Accounts are kept in
 `C:\mono-trader-app\data\app.db`.
 
@@ -83,12 +83,12 @@ own terminal, to link an authenticator app and start the helper. Re-run it after
 changing `remote/runner.mjs`, or with `-NewKey` to replace the authenticator key.
 
 - The helper checks the code itself, so the website alone cannot unlock it. It
-  locks after 30 minutes without a prompt or decision, and after 8 hours.
+  locks after 1 hour without a prompt or decision, and after 8 hours.
 - It runs in your Windows session: disconnecting Remote Desktop is fine, but after
   signing out or a reboot you must sign in to Windows again.
 - Up to four chats run at once, each a separate Copilot with its own model. They
   share this folder, so avoid having two edit the same files.
-- Auto-approve skips every approval in one chat for 30 minutes. It needs a new code
+- Auto-approve skips every approval in one chat for 1 hour. It needs a new code
   and ends early when the page locks or the chat closes.
 - Prompts and decisions are recorded in `C:\mono-trader-remote\audit.log`.
 - To turn it off: `Disable-ScheduledTask mono-trader-remote`, then stop the process
