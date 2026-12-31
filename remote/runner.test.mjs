@@ -53,6 +53,7 @@ test('nothing works without the key and a current unlock', async (t) => {
 		['POST', '/prompt'],
 		['POST', '/decide'],
 		['POST', '/stop'],
+		['POST', '/auto'],
 		['POST', '/reset']
 	]) {
 		assert.equal((await call(method, path)).status, 423, path);
@@ -118,4 +119,47 @@ test('stop cancels a waiting command, and slash commands are refused', async (t)
 	const done = await until(token, (s) => !s.running);
 	assert.equal(done.approvals.length, 0);
 	assert.equal(done.entries.at(-1).text, 'Stopped: cancelled.');
+});
+
+test('auto-approve needs a fresh code, logs everything and turns itself off', async (t) => {
+	t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+	const { call, unlock, until, log } = await start(t);
+	const at = step();
+	let { token } = (await unlock(at)).body;
+	const auto = (body) => call('POST', '/auto', { token, body: { on: true, ...body } });
+	const isOn = async () => (await call('GET', '/state', { token })).body.autoUntil !== null;
+	const runs = async () => {
+		await call('POST', '/prompt', { token, body: { text: 'go' } });
+		const state = await until(token, (s) => !s.running || s.approvals.length);
+		return state.approvals.length ? 'asks' : state.entries.at(-1).text;
+	};
+
+	assert.equal((await auto({})).status, 403);
+	assert.equal((await auto({ code: totp(secret, at) })).status, 403, 'reused the unlock code');
+	assert.equal(await isOn(), false);
+	assert.equal((await auto({ code: totp(secret, at + 1) })).status, 200);
+	assert.equal(await runs(), 'chose yes');
+	assert.equal(log.at(-1).event, 'auto_allowed');
+	assert.equal(log.at(-1).detail, 'whoami');
+
+	// It ends on time even though the page is still in use.
+	t.mock.timers.tick(20 * 60_000);
+	assert.equal(await runs(), 'chose yes');
+	t.mock.timers.tick(11 * 60_000);
+	assert.equal(await isOn(), false);
+	assert.equal(await runs(), 'asks');
+	await call('POST', '/stop', { token });
+	await until(token, (s) => !s.running);
+
+	for (const path of ['/reset', '/lock', '/auto']) {
+		t.mock.timers.tick(60_000);
+		assert.equal((await auto({ code: totp(secret, step()) })).status, 200, path);
+		assert.equal(await isOn(), true);
+		await call('POST', path, { token, body: {} });
+		if (path === '/lock') {
+			t.mock.timers.tick(60_000);
+			token = (await unlock()).body.token;
+		}
+		assert.equal(await isOn(), false, path);
+	}
 });

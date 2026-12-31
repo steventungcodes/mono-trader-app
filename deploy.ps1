@@ -24,6 +24,19 @@ try { Invoke-Native { cargo build --release --locked } } finally { Pop-Location 
 
 New-Item -ItemType Directory -Force "$dest\bin", "$dest\www", "$dest\data", "$dest\logs" | Out-Null
 
+# Daily backups, plus one now. Kept outside the site's folder, for administrators only.
+$backups = 'C:\mono-trader-backups'
+New-Item -ItemType Directory -Force $backups | Out-Null
+Invoke-Native { icacls $backups /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q }
+Copy-Item "$PSScriptRoot\ops\backup.mjs" "$backups\backup.mjs" -Force
+$node = (Get-Command node).Source
+if (Test-Path "$dest\data\app.db") { Invoke-Native { & $node "$backups\backup.mjs" "$dest\data\app.db" $backups } }
+Register-ScheduledTask 'mono-trader-backup' -Force `
+    -Action (New-ScheduledTaskAction -Execute $node -Argument "`"$backups\backup.mjs`" `"$dest\data\app.db`" `"$backups`"") `
+    -Trigger (New-ScheduledTaskTrigger -Daily -At '03:00') `
+    -Principal (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount) `
+    -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable) | Out-Null
+
 $service = Get-Service $name -ErrorAction SilentlyContinue
 if ($service) {
     Stop-Service $name

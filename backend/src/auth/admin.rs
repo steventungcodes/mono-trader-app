@@ -485,6 +485,7 @@ mod tests {
             ("GET", "/remote/state"),
             ("POST", "/remote/unlock"),
             ("POST", "/remote/prompt"),
+            ("POST", "/remote/auto"),
             ("POST", "/roles"),
             ("DELETE", "/roles/1"),
             ("PUT", "/users/2/roles/1"),

@@ -23,6 +23,7 @@ Step 'Backend format' 'backend' { cargo fmt --check }
 Step 'Backend lint' 'backend' { cargo clippy --quiet --all-targets -- -D warnings }
 Step 'Backend tests' 'backend' { cargo test --quiet }
 Step 'Remote helper tests' 'remote' { node --test }
+Step 'Backup tests' 'ops' { node --test }
 if (-not (Test-Path "$PSScriptRoot\frontend\node_modules")) {
     Step 'Frontend packages' 'frontend' { npm ci --no-audit --no-fund }
 }

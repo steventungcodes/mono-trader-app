@@ -23,6 +23,9 @@
 	let code = $state('');
 	let prompt = $state('');
 	let busy = $state(false);
+	let autoUntil = $state<number | null>(null);
+	let askingAuto = $state(false);
+	let autoCode = $state('');
 
 	/** Returns the reply, or null after updating the page to explain the failure. */
 	async function request(method: string, path: string, body?: unknown) {
@@ -49,6 +52,7 @@
 		if (!res) return;
 		const next = await res.json();
 		if (next.entries) remote = next;
+		autoUntil = next.autoUntil;
 		if (view !== 'open') error = '';
 		view = 'open';
 	}
@@ -84,6 +88,12 @@
 		if (await act('/prompt', { text: prompt })) prompt = '';
 	}
 
+	async function startAuto(event: SubmitEvent) {
+		event.preventDefault();
+		if (await act('/auto', { on: true, code: autoCode.replace(/\s/g, '') })) askingAuto = false;
+		autoCode = '';
+	}
+
 	function reset() {
 		if (confirm('Start a new conversation? Copilot will forget this one.')) act('/reset');
 	}
@@ -91,6 +101,7 @@
 	async function lock() {
 		await act('/lock');
 		remote = { version: 0, running: false, entries: [], approvals: [] };
+		askingAuto = false;
 		error = '';
 	}
 </script>
@@ -137,6 +148,52 @@
 			<Button type="submit" disabled={busy}>Unlock</Button>
 		</form>
 	{:else if view === 'open'}
+		{#if autoUntil}
+			<div
+				class="flex flex-wrap items-center gap-3 rounded-lg border-2 border-destructive p-3 text-sm"
+			>
+				<p class="mr-auto">
+					<strong>Auto-approve is on</strong> until {new Date(autoUntil).toLocaleTimeString([], {
+						timeStyle: 'short'
+					})}. Everything runs without asking.
+				</p>
+				<Button size="sm" disabled={busy} onclick={() => act('/auto', { on: false })}>
+					Turn off
+				</Button>
+			</div>
+		{:else if askingAuto}
+			<form class="grid gap-3 rounded-lg border p-4 text-sm" onsubmit={startAuto}>
+				<p>
+					For 30 minutes, Copilot will run any command and change any file on the VM without asking.
+				</p>
+				<div class="grid max-w-xs gap-2">
+					<Label for="auto-code">New authenticator code</Label>
+					<Input
+						id="auto-code"
+						inputmode="numeric"
+						autocomplete="one-time-code"
+						required
+						maxlength={7}
+						aria-describedby="auto-hint"
+						bind:value={autoCode}
+					/>
+					<p id="auto-hint" class="text-xs text-muted-foreground">
+						Each code works once, so wait for the next one if you just unlocked.
+					</p>
+				</div>
+				<div class="flex gap-2">
+					<Button type="submit" variant="destructive" disabled={busy}>Turn on</Button>
+					<Button variant="outline" onclick={() => (askingAuto = false)}>Cancel</Button>
+				</div>
+			</form>
+		{:else}
+			<Button
+				variant="outline"
+				size="sm"
+				class="justify-self-start"
+				onclick={() => (askingAuto = true)}>Auto-approve everything</Button
+			>
+		{/if}
 		{#if remote.entries.length}
 			<ol class="grid min-w-0 gap-4 text-sm" aria-label="Conversation">
 				{#each remote.entries as entry (entry.id)}

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 const STEP_SECONDS = 30;
 const IDLE_MS = 30 * 60_000;
 const MAX_UNLOCK_MS = 8 * 60 * 60_000;
+const AUTO_MS = 30 * 60_000;
 const FAILURE_WINDOW_MS = 15 * 60_000;
 const MAX_FAILURES = 5;
 const MAX_PROMPT_CHARS = 20_000;
@@ -50,7 +51,8 @@ class Gate {
 		this.#audit = audit;
 	}
 
-	unlock(code) {
+	/** Throws unless `code` is current and has not been used before. */
+	#verify(code, failureEvent) {
 		const now = Date.now();
 		this.#failures = this.#failures.filter((at) => at > now - FAILURE_WINDOW_MS);
 		if (this.#failures.length >= MAX_FAILURES) {
@@ -63,13 +65,18 @@ class Gate {
 		);
 		if (step === undefined) {
 			this.#failures.push(now);
-			this.#audit('unlock_failed');
+			this.#audit(failureEvent);
 			throw new Refusal(403, 'That code is not valid. Wait for a new one and try again.');
 		}
 		this.#lastStep = step;
 		this.#failures = [];
+	}
+
+	unlock(code) {
+		this.#verify(code, 'unlock_failed');
+		const now = Date.now();
 		const token = randomBytes(32).toString('hex');
-		this.#unlock = { token, idleAt: now + IDLE_MS, endsAt: now + MAX_UNLOCK_MS };
+		this.#unlock = { token, idleAt: now + IDLE_MS, endsAt: now + MAX_UNLOCK_MS, autoUntil: 0 };
 		this.#audit('unlocked');
 		return token;
 	}
@@ -84,6 +91,27 @@ class Gate {
 		if (isAction) this.#unlock.idleAt = now + IDLE_MS;
 	}
 
+	/** Approves everything for a while. Needs its own code, not just an unlock. */
+	startAuto(code) {
+		this.#verify(code, 'auto_failed');
+		this.#unlock.autoUntil = Date.now() + AUTO_MS;
+		this.#audit('auto_on');
+	}
+
+	stopAuto() {
+		if (!this.autoUntil()) return;
+		this.#unlock.autoUntil = 0;
+		this.#audit('auto_off');
+	}
+
+	/** When auto-approve ends, or null if it is off. It never outlives the unlock. */
+	autoUntil() {
+		if (!this.#unlock) return null;
+		const { idleAt, endsAt, autoUntil } = this.#unlock;
+		const until = Math.min(idleAt, endsAt, autoUntil);
+		return Date.now() < until ? until : null;
+	}
+
 	lock() {
 		this.#unlock = null;
 		this.#audit('locked');
@@ -94,6 +122,7 @@ class Gate {
 class Agent {
 	#options;
 	#audit;
+	#isAuto;
 	#child = null;
 	#session = null;
 	#calls = new Map();
@@ -104,8 +133,9 @@ class Agent {
 	running = false;
 	version = 1;
 
-	constructor(options, audit) {
+	constructor(options, audit, isAuto) {
 		this.#options = options;
+		this.#isAuto = isAuto;
 		this.#audit = audit;
 	}
 
@@ -220,12 +250,18 @@ class Agent {
 			rawInput?.command ?? rawInput?.diff ?? JSON.stringify(rawInput ?? locations ?? null, null, 2);
 		const key = randomBytes(8).toString('hex');
 		const option = (wanted) => params.options.find((o) => o.kind === wanted)?.optionId;
-		this.#approvals.set(key, {
+		const approval = {
 			id,
 			allow: option('allow_once'),
 			deny: option('reject_once'),
 			view: { id: key, title, kind, detail: String(detail) }
-		});
+		};
+		if (this.#isAuto()) {
+			this.#audit('auto_allowed', approval.view);
+			this.#answer(approval, approval.allow);
+			return;
+		}
+		this.#approvals.set(key, approval);
 		this.version++;
 	}
 
@@ -320,7 +356,7 @@ async function readJson(req) {
 
 export function createRunner({ secret, key, audit, agent: agentOptions }) {
 	const gate = new Gate(secret, audit);
-	const agent = new Agent(agentOptions, audit);
+	const agent = new Agent(agentOptions, audit, () => gate.autoUntil() !== null);
 
 	async function handle(req) {
 		if (!same(req.headers['x-runner-key'] ?? '', key)) throw new Refusal(401, 'Not allowed.');
@@ -331,13 +367,18 @@ export function createRunner({ secret, key, audit, agent: agentOptions }) {
 		if (route === 'GET /state') {
 			gate.check(token, false);
 			const seen = Number(url.searchParams.get('version'));
-			return seen === agent.version ? { version: seen } : agent.state();
+			const state = seen === agent.version ? { version: seen } : agent.state();
+			return { ...state, autoUntil: gate.autoUntil() };
 		}
 		const actions = {
 			'POST /prompt': (body) => agent.prompt(body.text),
 			'POST /decide': (body) => agent.decide(body.id, body.allow === true),
 			'POST /stop': () => agent.stop(),
-			'POST /reset': () => agent.reset(),
+			'POST /auto': (body) => (body.on === true ? gate.startAuto(body.code ?? '') : gate.stopAuto()),
+			'POST /reset': () => {
+				agent.reset();
+				gate.stopAuto();
+			},
 			'POST /lock': () => gate.lock()
 		};
 		if (!Object.hasOwn(actions, route)) throw new Refusal(404, 'Not found.');

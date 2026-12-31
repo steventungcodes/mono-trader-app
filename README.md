@@ -40,7 +40,12 @@ it locks the file being built. See `AGENTS.md` for where new tests go.
 From an administrator PowerShell on the VM, run `.\deploy.ps1`. It builds
 everything, copies it to `C:\mono-trader-app` and restarts the `mono-trader-api`
 service on `127.0.0.1:3001`. Accounts are kept in
-`C:\mono-trader-app\data\app.db`; back that folder up.
+`C:\mono-trader-app\data\app.db`.
+
+The database is backed up to `C:\mono-trader-backups` daily and before each
+deployment, keeping the newest 30. These are on the same disk, so copy them
+elsewhere to survive losing it. To restore: stop `mono-trader-api`, delete `app.db`,
+`app.db-wal` and `app.db-shm`, copy a backup in as `app.db`, and start the service.
 
 Caddy (`C:\caddy\Caddyfile`) serves `C:\mono-trader-app\www` and forwards
 `/api/*` to the service. The backend must stay bound to loopback, because it
@@ -81,6 +86,8 @@ changing `remote/runner.mjs`, or with `-NewKey` to replace the authenticator key
   locks after 30 minutes without a prompt or decision, and after 8 hours.
 - It runs in your Windows session: disconnecting Remote Desktop is fine, but after
   signing out or a reboot you must sign in to Windows again.
+- Auto-approve skips every approval for 30 minutes. It needs a new code, and ends
+  early when the page locks or a new conversation starts.
 - Prompts and decisions are recorded in `C:\mono-trader-remote\audit.log`.
 - To turn it off: `Disable-ScheduledTask mono-trader-remote`, then stop the process
   listening on port 3003.

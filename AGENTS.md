@@ -24,6 +24,7 @@ don't push; say why. Pushing does not deploy the site.
 | -------------------------------------- | ---------------------------------------- |
 | API, database, permissions             | `mod tests` in the same `backend/src` file |
 | Remote Code helper                     | `remote/runner.test.mjs`                 |
+| Backups                                | `ops/backup.test.mjs`                    |
 | Pages and full user flows              | `e2e/<page>.spec.js`                     |
 
 Every new admin API route also goes in `only_admins_get_in` in
