@@ -11,7 +11,7 @@ use axum::{
 use rusqlite::{ErrorCode, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{bot, remote};
+use crate::{bot, remote, trading};
 
 use super::{ApiError, AppState, current_user, hash_password, internal};
 
@@ -36,6 +36,7 @@ pub fn router(state: AppState) -> Router<AppState> {
             put(assign_role).delete(unassign_role),
         )
         .merge(bot::router())
+        .merge(trading::router())
         .merge(remote::router(state.clone()))
         .route_layer(middleware::from_fn_with_state(state, require_admin))
 }
@@ -482,6 +483,7 @@ mod tests {
             ("POST", "/bot/messages"),
             ("PUT", "/bot/commands/ping"),
             ("PUT", "/bot/alerts"),
+            ("GET", "/trading"),
             ("GET", "/remote/state"),
             ("POST", "/remote/unlock"),
             ("POST", "/remote/prompt"),

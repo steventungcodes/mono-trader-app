@@ -1,6 +1,7 @@
 mod auth;
 mod bot;
 mod remote;
+mod trading;
 
 use std::{env, io, path::Path};
 

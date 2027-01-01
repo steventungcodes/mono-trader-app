@@ -1,6 +1,7 @@
 <script lang="ts">
 	import HouseIcon from '@lucide/svelte/icons/house';
 	import BotIcon from '@lucide/svelte/icons/bot';
+	import CandlestickChartIcon from '@lucide/svelte/icons/chart-candlestick';
 	import CircleUserIcon from '@lucide/svelte/icons/circle-user';
 	import LogOutIcon from '@lucide/svelte/icons/log-out';
 	import TerminalIcon from '@lucide/svelte/icons/terminal';
@@ -19,7 +20,8 @@
 		...(user.is_admin
 			? [
 					{ href: '/users', label: 'User management', icon: UsersIcon },
-					{ href: '/discord-bot', label: 'Discord Bot', icon: BotIcon }
+					{ href: '/discord-bot', label: 'Discord Bot', icon: BotIcon },
+					{ href: '/trading', label: 'Trading', icon: CandlestickChartIcon }
 				]
 			: []),
 		...(user.remote_code

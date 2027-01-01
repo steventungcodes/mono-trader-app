@@ -82,6 +82,23 @@ Use a separate bot for local development so two copies don't answer at once.
 To add a slash command, add it to `COMMANDS` and `interaction_create` in
 `backend/src/bot.rs`.
 
+## Trading
+
+Admins see the Tradier account the trading bot uses at `/trading`: balances,
+positions and recent orders. The backend reads these from the env file on every
+page load, and the key never reaches the browser:
+
+| Variable              | Meaning                                                        |
+| --------------------- | -------------------------------------------------------------- |
+| `TRADIER_API_KEY`     | Tradier access token                                           |
+| `TRADIER_ENVIRONMENT` | `sandbox` (default, paper trading) or `live` (real money)       |
+| `TRADIER_ACCOUNT_ID`  | Optional; defaults to the key's first account                   |
+
+Sandbox and live keys are different, so `TRADIER_ENVIRONMENT` must match the key.
+To set them, edit `.env` in this folder and run `.\deploy.ps1`. The page only reads
+from Tradier; nothing places orders yet. The code is in `backend/src/trading.rs`.
+Tests point `TRADIER_API_URL` at a stand-in, so they never reach Tradier.
+
 ## Remote Code
 
 `/remote-code` lets the site owner (`REMOTE_OWNER` in `.env`) prompt Copilot

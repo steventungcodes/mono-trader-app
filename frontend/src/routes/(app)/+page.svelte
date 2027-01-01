@@ -15,6 +15,11 @@
 						href: '/discord-bot',
 						label: 'Discord Bot',
 						about: 'Connect and configure the Discord bot.'
+					},
+					{
+						href: '/trading',
+						label: 'Trading',
+						about: 'See the Tradier account, positions and orders used by the trading bot.'
 					}
 				]
 			: []),

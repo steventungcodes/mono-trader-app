@@ -33,6 +33,7 @@ const MAX_PASSWORD_CHARS: usize = 128;
 use crate::{
     bot::{self, Bot},
     remote::Remote,
+    trading::Trading,
 };
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -48,6 +49,7 @@ struct Inner {
     dummy_hash: String,
     bot: Bot,
     remote: Remote,
+    trading: Trading,
 }
 
 impl AppState {
@@ -136,9 +138,14 @@ impl AppState {
             limits: Mutex::new(HashMap::new()),
             hashing: Semaphore::new(2),
             dummy_hash: hash_password("no account has this password")?,
-            bot: Bot::new(env_file),
+            bot: Bot::new(env_file.clone()),
             remote,
+            trading: Trading::new(env_file),
         })))
+    }
+
+    pub fn trading(&self) -> &Trading {
+        &self.0.trading
     }
 
     pub fn remote(&self) -> &Remote {

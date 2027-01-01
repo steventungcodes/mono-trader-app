@@ -47,12 +47,50 @@ function webServer(apiPort) {
 	});
 }
 
+/** Stands in for Tradier's API. It accepts only TRADIER_TEST_KEY. */
+export const TRADIER_TEST_KEY = 'test-tradier-key';
+
+function fakeTradier() {
+	const replies = {
+		'/user/profile': { profile: { account: { account_number: 'VA0001', type: 'margin', status: 'active' } } },
+		'/accounts/VA0001/balances': {
+			balances: { total_equity: 12500, total_cash: 2500, market_value: 10000, margin: { stock_buying_power: 5000 } }
+		},
+		'/accounts/VA0001/positions': {
+			positions: { position: { symbol: 'AAPL', quantity: 50, cost_basis: 9000, date_acquired: '2026-12-01T14:30:00.000Z' } }
+		},
+		'/accounts/VA0001/orders': {
+			orders: {
+				order: {
+					id: 7,
+					create_date: '2026-12-01T14:30:00.000Z',
+					symbol: 'AAPL',
+					side: 'buy',
+					type: 'market',
+					quantity: 50,
+					avg_fill_price: 180,
+					status: 'filled'
+				}
+			}
+		}
+	};
+	return createServer((req, res) => {
+		const reply = replies[new URL(req.url, 'http://x').pathname];
+		if (req.headers.authorization !== `Bearer ${TRADIER_TEST_KEY}`) return void res.writeHead(401).end();
+		if (!reply) return void res.writeHead(404).end();
+		res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply));
+	});
+}
+
 export const test = base.extend({
 	app: async ({}, use) => {
 		const dir = mkdtempSync(join(tmpdir(), 'mono-e2e-'));
 		const database = join(dir, 'app.db');
 		writeFileSync(join(dir, 'remote.key'), 'test-key');
-		writeFileSync(join(dir, '.env'), '');
+		const tradier = fakeTradier();
+		const tradierUrl = await listen(tradier);
+		const setEnv = (text) => writeFileSync(join(dir, '.env'), `TRADIER_API_URL=${tradierUrl}\n${text}`);
+		setEnv('');
 
 		const audit = [];
 		const runner = createRunner({
@@ -84,6 +122,8 @@ export const test = base.extend({
 		await use({
 			url,
 			audit,
+			/** Replaces the env file. TRADIER_API_URL always points at the stand-in. */
+			setEnv,
 			sql(statement) {
 				const db = new DatabaseSync(database, { timeout: 5000 });
 				db.exec(statement);
@@ -91,7 +131,7 @@ export const test = base.extend({
 			}
 		});
 
-		for (const server of [web, runner]) {
+		for (const server of [web, runner, tradier]) {
 			server.closeAllConnections();
 			server.close();
 		}

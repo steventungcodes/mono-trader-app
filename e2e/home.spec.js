@@ -12,6 +12,7 @@ test('introduces admin and owner pages to the owner', async ({ page, app }) => {
 	await expect(introduced(page)).toHaveText([
 		'User management',
 		'Discord Bot',
+		'Trading',
 		'Remote Code',
 		'Account'
 	]);
